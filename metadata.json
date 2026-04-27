@@ -1,0 +1,6 @@
+{
+  "name": "Rack Visualizer",
+  "description": "Visualize your physical rack layout directly in real-time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
