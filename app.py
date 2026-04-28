@@ -1,14 +1,14 @@
 """
 Rack Visualizer — Streamlit App
-Enter a rack number (SN- or XAUS- prefix) and simulate scanning slots.
+Accepts scanner input, manual entry, supports multiple rack types,
+Close Rack, and Print functionality.
 """
 
 import streamlit as st
 import random
-import time
 from datetime import datetime
 
-# ── Page config ──────────────────────────────────────────────────────────────
+# ── Page config ───────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="Rack Visualizer",
     page_icon="🧪",
@@ -20,420 +20,504 @@ st.set_page_config(
 TOTAL_SLOTS = 72
 COLS = 12
 
+RACK_TYPES = {
+    "SN":   {"label": "Standard",    "color": "#2563eb", "bg": "#eff6ff", "border": "#93c5fd", "prefix": "SN-SMPL-"},
+    "XAUS": {"label": "Extended",    "color": "#16a34a", "bg": "#f0fdf4", "border": "#86efac", "prefix": "XAUS-SMPL-"},
+    "QC":   {"label": "QC Control",  "color": "#7c3aed", "bg": "#faf5ff", "border": "#c4b5fd", "prefix": "QC-SMPL-"},
+    "CTRL": {"label": "Control",     "color": "#ea580c", "bg": "#fff7ed", "border": "#fdba74", "prefix": "CTRL-SMPL-"},
+    "CAL":  {"label": "Calibration", "color": "#0d9488", "bg": "#f0fdfa", "border": "#5eead4", "prefix": "CAL-SMPL-"},
+}
+
+SCAN_ERRORS = [
+    "Barcode checksum mismatch — rescan required.",
+    "Label unreadable — possible damage or smearing.",
+    "Sample ID not found in LIMS database.",
+    "Duplicate sample detected — already registered in slot.",
+    "Sample type does not match rack format.",
+    "Barcode symbology not supported.",
+    "Read timeout — scanner lost signal.",
+]
+
 # ── Custom CSS ────────────────────────────────────────────────────────────────
 st.markdown("""
 <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap');
 
-    html, body, [class*="css"] {
-        font-family: 'Inter', sans-serif;
-    }
+html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
 
-    /* Dark sidebar */
-    section[data-testid="stSidebar"] {
-        background: #0f172a;
-        color: #e2e8f0;
-    }
-    section[data-testid="stSidebar"] h1,
-    section[data-testid="stSidebar"] h2,
-    section[data-testid="stSidebar"] h3,
-    section[data-testid="stSidebar"] label,
-    section[data-testid="stSidebar"] p {
-        color: #e2e8f0 !important;
-    }
+/* Sidebar */
+section[data-testid="stSidebar"] { background: #ffffff; border-right: 1px solid #e2e2e2; }
+section[data-testid="stSidebar"] * { color: #111 !important; }
 
-    /* Main background */
-    .stApp {
-        background: #f8fafc;
-    }
+/* Main background */
+.stApp { background: #f6f6f6; }
 
-    /* Header strip */
-    .rack-header {
-        background: linear-gradient(135deg, #1e3a5f 0%, #1e40af 100%);
-        color: white;
-        padding: 1.25rem 2rem;
-        border-radius: 14px;
-        margin-bottom: 1.5rem;
-        display: flex;
-        align-items: center;
-        gap: 1rem;
-        box-shadow: 0 4px 20px rgba(30,64,175,0.3);
-    }
-    .rack-header h1 {
-        margin: 0;
-        font-size: 1.6rem;
-        font-weight: 700;
-        letter-spacing: -0.5px;
-    }
-    .rack-header .rack-id-badge {
-        background: rgba(255,255,255,0.15);
-        border: 1px solid rgba(255,255,255,0.25);
-        border-radius: 8px;
-        padding: 0.3rem 0.9rem;
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 1.1rem;
-        font-weight: 700;
-        letter-spacing: 1px;
-        backdrop-filter: blur(4px);
-    }
-    .rack-type-sn    { color: #60a5fa; }
-    .rack-type-xaus  { color: #34d399; }
-    .rack-type-uk    { color: #f87171; }
+/* Header strip */
+.rack-header {
+    background: white; border: 1px solid #e2e2e2;
+    border-radius: 10px; padding: 1rem 1.25rem;
+    margin-bottom: 1rem;
+    display: flex; align-items: center; gap: 1rem;
+}
+.rack-header h2 { margin: 0; font-size: 1.2rem; font-weight: 700; }
+.rack-id-badge {
+    font-family: 'JetBrains Mono', monospace; font-weight: 700;
+    font-size: 1rem; padding: 0.25rem 0.75rem;
+    border-radius: 6px; border: 1.5px solid;
+}
+.rack-error-banner {
+    background: #fef2f2; border: 1px solid #fecaca;
+    border-radius: 8px; padding: 0.6rem 0.9rem;
+    color: #b91c1c; font-size: 0.85rem;
+    display: flex; align-items: center; gap: 0.5rem;
+    margin-bottom: 0.75rem;
+}
 
-    /* Slot grid card */
-    .grid-card {
-        background: white;
-        border-radius: 16px;
-        padding: 1.5rem;
-        box-shadow: 0 1px 8px rgba(0,0,0,0.06), 0 0 0 1px rgba(0,0,0,0.04);
-    }
+/* Stat cards */
+.stat-card {
+    background: white; border: 1px solid #e2e2e2;
+    border-radius: 8px; padding: 0.85rem 0.75rem;
+    text-align: center;
+}
+.stat-val { font-size: 1.8rem; font-weight: 700; line-height: 1; font-family: 'JetBrains Mono', monospace; }
+.stat-lbl { font-size: 0.62rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.7px; color: #999; margin-top: 0.2rem; }
 
-    /* Individual slot cells */
-    .slot-cell {
-        width: 100%;
-        aspect-ratio: 1;
-        border-radius: 8px;
-        border: 2px solid;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        font-size: 0.7rem;
-        font-weight: 600;
-        cursor: default;
-        transition: transform 0.15s ease;
-        font-family: 'JetBrains Mono', monospace;
-    }
-    .slot-empty   { background:#f1f5f9; border-color:#e2e8f0; color:#94a3b8; }
-    .slot-sn      { background:#eff6ff; border-color:#3b82f6; color:#1d4ed8; }
-    .slot-xaus    { background:#ecfdf5; border-color:#10b981; color:#047857; }
-    .slot-error   { background:#fff1f2; border-color:#ef4444; color:#b91c1c; animation: pulse 1.2s infinite; }
-    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.6} }
+/* Progress bar */
+.prog-bg { background: #f0f0f0; border-radius: 999px; height: 6px; overflow: hidden; margin-bottom: 4px; }
+.prog-fill { height: 6px; border-radius: 999px; transition: width 0.4s ease; }
 
-    /* Stat cards */
-    .stat-card {
-        background: white;
-        border-radius: 12px;
-        padding: 1rem 1.25rem;
-        box-shadow: 0 1px 6px rgba(0,0,0,0.06);
-        text-align: center;
-    }
-    .stat-value { font-size: 2rem; font-weight: 700; line-height: 1; }
-    .stat-label { font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.8px; color: #94a3b8; margin-top: 0.3rem; }
+/* Grid card */
+.grid-card {
+    background: white; border: 1px solid #e2e2e2;
+    border-radius: 10px; padding: 1.25rem;
+}
 
-    /* Legend pills */
-    .legend { display:flex; gap:0.75rem; flex-wrap:wrap; margin-bottom:1rem; }
-    .legend-pill {
-        display:flex; align-items:center; gap:0.4rem;
-        background:#f8fafc; border:1px solid #e2e8f0;
-        border-radius:999px; padding:0.2rem 0.75rem;
-        font-size:0.75rem; font-weight:600; color:#475569;
-    }
-    .dot { width:10px; height:10px; border-radius:3px; display:inline-block; }
-    .dot-sn   { background:#3b82f6; }
-    .dot-xaus { background:#10b981; }
-    .dot-err  { background:#ef4444; }
-    .dot-emp  { background:#e2e8f0; border:1px solid #cbd5e1; }
+/* Slot cells */
+.slot-cell {
+    width: 100%; aspect-ratio: 1; border-radius: 6px; border: 1.5px solid;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    font-family: 'JetBrains Mono', monospace; font-size: 0.62rem; font-weight: 600;
+    cursor: default; transition: transform 0.1s;
+    position: relative;
+}
+.slot-empty  { background: #f6f6f6; border-color: #e2e2e2; color: #ccc; }
+.slot-error  { background: #fef2f2; border-color: #f87171; color: #dc2626; animation: errBorder 1.8s infinite; }
+@keyframes errBorder { 0%,100%{border-color:#f87171} 50%{border-color:#dc2626} }
 
-    /* Error log */
-    .error-log-item {
-        background:#fff1f2; border:1px solid #fecdd3;
-        border-radius:8px; padding:0.5rem 0.75rem;
-        margin-bottom:0.4rem;
-        font-size:0.8rem;
-    }
-    .error-time { font-family:'JetBrains Mono',monospace; color:#f43f5e; font-size:0.7rem; }
-    .error-msg  { color:#881337; font-weight:500; }
+/* Scan feedback banner */
+.scan-ok  { background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:0.5rem 0.85rem; color:#15803d; font-size:0.82rem; margin-bottom:0.5rem; display:flex; align-items:center; gap:0.5rem; }
+.scan-err { background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:0.5rem 0.85rem; color:#b91c1c; font-size:0.82rem; margin-bottom:0.5rem; display:flex; align-items:center; gap:0.5rem; }
 
-    /* Progress bar custom */
-    .prog-bar-bg { background:#f1f5f9; border-radius:999px; height:8px; overflow:hidden; }
-    .prog-bar-fill { height:8px; border-radius:999px; transition:width 0.4s ease; }
+/* Error log */
+.error-log-item {
+    background: #fef2f2; border: 1px solid #fecaca;
+    border-radius: 6px; padding: 0.5rem 0.7rem; margin-bottom: 0.4rem;
+}
+.error-time { font-family:'JetBrains Mono',monospace; color:#dc2626; font-size:0.65rem; }
+.error-slot { float:right; color:#555; font-size:0.65rem; font-weight:600; }
+.error-id   { font-family:'JetBrains Mono',monospace; font-size:0.7rem; font-weight:600; color:#111; margin-top:0.1rem; }
+.error-msg  { font-size:0.72rem; color:#7f1d1d; margin-top:0.1rem; }
 
-    /* Sidebar buttons */
-    .stButton > button {
-        border-radius: 10px !important;
-        font-weight: 600 !important;
-        transition: all 0.15s ease !important;
-    }
-    .stButton > button:hover { transform: translateY(-1px); }
+/* Legend */
+.legend { display:flex; flex-wrap:wrap; gap:0.5rem; margin-top:0.5rem; }
+.legend-pill { display:flex; align-items:center; gap:0.4rem; background:white; border:1px solid #e2e2e2; border-radius:999px; padding:0.2rem 0.65rem; font-size:0.72rem; font-weight:500; color:#444; }
+.leg-dot { width:9px; height:9px; border-radius:2px; display:inline-block; }
 
-    /* Input style */
-    .stTextInput > div > input {
-        font-family: 'JetBrains Mono', monospace !important;
-        font-weight: 700 !important;
-        font-size: 1rem !important;
-        border-radius: 10px !important;
-    }
+/* Closed rack banner */
+.closed-banner { background:#fff7ed; border:1px solid #fdba74; border-radius:8px; padding:0.65rem 1rem; color:#92400e; font-weight:600; font-size:0.9rem; margin-bottom:0.75rem; }
 
-    /* Divider */
-    hr { border-color: #1e293b !important; opacity: 0.3; }
+/* Sidebar buttons */
+.stButton > button { border-radius:8px !important; font-weight:600 !important; transition:all 0.15s !important; }
+.stButton > button:hover { transform:translateY(-1px) !important; }
+.stTextInput > div > input { font-family:'JetBrains Mono',monospace !important; font-size:0.9rem !important; border-radius:8px !important; }
+
+/* Print styles */
+@media print {
+    section[data-testid="stSidebar"], .stApp > header, .element-container:has(.stButton), .scan-ok, .scan-err { display:none !important; }
+    .grid-card { border:none !important; padding:0 !important; }
+    .stApp { background:white !important; }
+}
 </style>
 """, unsafe_allow_html=True)
 
 
-# ── Session state init ────────────────────────────────────────────────────────
-if "samples" not in st.session_state:
-    st.session_state.samples = {}          # slot_num -> {id, type, status}
-if "error_log" not in st.session_state:
-    st.session_state.error_log = []
-if "rack_id" not in st.session_state:
-    st.session_state.rack_id = "SN-RACK-001"
+# ── Session state ─────────────────────────────────────────────────────────────
+def _init():
+    defaults = {
+        "samples": {},
+        "error_log": [],
+        "rack_id": "SN-RACK-001",
+        "rack_closed": False,
+        "last_scan": None,   # {"ok": bool, "msg": str}
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+_init()
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
-def rack_type(rack_id: str) -> str:
+def get_rack_type(rack_id: str) -> str:
     uid = rack_id.strip().upper()
-    if uid.startswith("XAUS-"):
-        return "XAUS"
-    elif uid.startswith("SN-"):
-        return "SN"
+    for key in RACK_TYPES:
+        if uid.startswith(key + "-"):
+            return key
     return "UNKNOWN"
 
 
-def next_empty_slot() -> int | None:
+def validate_rack_id(rack_id: str) -> str | None:
+    t = rack_id.strip()
+    if not t:
+        return "Rack ID cannot be empty."
+    if get_rack_type(t) == "UNKNOWN":
+        return f"Unknown rack type. Supported prefixes: {', '.join(RACK_TYPES.keys())}."
+    return None
+
+
+def next_slot() -> int | None:
     for s in range(1, TOTAL_SLOTS + 1):
         if s not in st.session_state.samples:
             return s
     return None
 
 
-def scan_sample(force_error: bool = False):
-    slot = next_empty_slot()
+def process_scan(barcode: str, force_error: bool = False):
+    slot = next_slot()
     if slot is None:
-        st.warning("Rack is full — all 72 slots scanned.")
+        st.session_state.last_scan = {"ok": False, "msg": "Rack is full — all 72 slots scanned."}
         return
 
-    rtype = rack_type(st.session_state.rack_id)
-    prefix = "XAUS-SMPL-" if rtype == "XAUS" else "SN-SMPL-"
-    sample_id = f"{prefix}{random.randint(1000, 9999)}"
-    is_error = force_error or (random.random() < 0.05)
-    status = "error" if is_error else "scanned"
+    rtype = get_rack_type(st.session_state.rack_id)
+    tdef  = RACK_TYPES.get(rtype, RACK_TYPES["SN"])
+    sid   = barcode.strip() if barcode.strip() else f"{tdef['prefix']}{random.randint(1000,9999)}"
+    is_err = force_error or (random.random() < 0.06)
+    err_msg = random.choice(SCAN_ERRORS) if is_err else None
+    status  = "error" if is_err else "ok"
 
     st.session_state.samples[slot] = {
-        "id": sample_id,
-        "type": rtype,
-        "status": status,
+        "id": sid, "type": rtype, "status": status,
+        "error_msg": err_msg, "time": datetime.now().strftime("%H:%M:%S"),
     }
 
-    if is_error:
+    if is_err:
         st.session_state.error_log.insert(0, {
             "time": datetime.now().strftime("%H:%M:%S"),
-            "msg": f"Slot {slot}: Invalid barcode — {sample_id}",
+            "slot": slot, "id": sid, "msg": err_msg,
         })
+        st.session_state.last_scan = {"ok": False, "msg": f"Slot {slot} — {err_msg}"}
+    else:
+        st.session_state.last_scan = {"ok": True, "msg": f"Slot {slot} — {sid} scanned OK."}
 
 
-def auto_scan_all():
-    """Scan all remaining empty slots with a short delay (simulated)."""
-    while next_empty_slot() is not None:
-        scan_sample()
-        time.sleep(0.05)
+def mock_scan_all():
+    while next_slot() is not None:
+        rtype = get_rack_type(st.session_state.rack_id)
+        tdef  = RACK_TYPES.get(rtype, RACK_TYPES["SN"])
+        process_scan(f"{tdef['prefix']}{random.randint(1000,9999)}")
 
 
 def reset_rack():
-    st.session_state.samples = {}
+    st.session_state.samples   = {}
     st.session_state.error_log = []
+    st.session_state.rack_closed = False
+    st.session_state.last_scan   = None
 
 
 def slot_html(slot_num: int) -> str:
-    sample = st.session_state.samples.get(slot_num)
-    if sample is None:
-        cls = "slot-empty"
-        icon = "○"
-    elif sample["status"] == "error":
-        cls = "slot-error"
-        icon = "✕"
-    elif sample["type"] == "SN":
-        cls = "slot-sn"
-        icon = "✓"
-    elif sample["type"] == "XAUS":
-        cls = "slot-xaus"
-        icon = "✓"
+    s = st.session_state.samples.get(slot_num)
+    rtype = get_rack_type(st.session_state.rack_id)
+
+    if s is None:
+        cls   = "slot-empty"
+        icon  = "○"
+        title = f"Slot {slot_num} — Empty"
+        style = ""
+    elif s["status"] == "error":
+        cls   = "slot-error"
+        icon  = "✕"
+        title = f"Slot {slot_num} | {s['id']} | ⚠ {s['error_msg']}"
+        style = ""
     else:
-        cls = "slot-empty"
-        icon = "?"
-    return f'<div class="slot-cell {cls}" title="Slot {slot_num}{": " + sample["id"] if sample else " — Empty"}">{slot_num}<br>{icon}</div>'
+        tdef  = RACK_TYPES.get(s["type"], RACK_TYPES["SN"])
+        cls   = ""
+        icon  = "✓"
+        title = f"Slot {slot_num} | {s['id']} | {tdef['label']} | {s['time']}"
+        style = (
+            f"background:{tdef['bg']};border-color:{tdef['border']};"
+            f"color:{tdef['color']};"
+        )
+
+    return (
+        f'<div class="slot-cell {cls}" style="{style}" title="{title}">'
+        f'{slot_num}<br>{icon}</div>'
+    )
 
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
-    st.markdown("## 🧪 Rack Visualizer")
+    st.markdown("### 🧪 Rack Visualizer")
     st.markdown("---")
 
-    # Rack ID input
-    new_rack_id = st.text_input(
-        "Enter Rack Number",
+    # Rack ID
+    new_rack = st.text_input(
+        "Rack ID",
         value=st.session_state.rack_id,
-        placeholder="e.g. SN-RACK-001 or XAUS-RACK-042",
-        help="Prefix SN- for Standard, XAUS- for Extended format",
+        placeholder="e.g. SN-RACK-001",
+        help="Prefixes: SN, XAUS, QC, CTRL, CAL",
+        disabled=st.session_state.rack_closed,
     )
-    if new_rack_id != st.session_state.rack_id:
-        st.session_state.rack_id = new_rack_id
+    rack_err = validate_rack_id(new_rack)
+    if rack_err:
+        st.markdown(
+            f'<div class="rack-error-banner">⚠️ {rack_err}</div>',
+            unsafe_allow_html=True,
+        )
+    elif new_rack != st.session_state.rack_id:
+        st.session_state.rack_id = new_rack
         reset_rack()
         st.rerun()
 
-    rtype = rack_type(st.session_state.rack_id)
-    color = {"SN": "#3b82f6", "XAUS": "#10b981", "UNKNOWN": "#ef4444"}.get(rtype, "#ef4444")
-    st.markdown(f"**Rack Type:** <span style='color:{color};font-weight:700'>{rtype}</span>", unsafe_allow_html=True)
+    rtype = get_rack_type(st.session_state.rack_id)
+    tdef  = RACK_TYPES.get(rtype)
+    if tdef:
+        st.markdown(
+            f"**Type:** <span style='color:{tdef['color']};font-weight:700'>"
+            f"{rtype} — {tdef['label']}</span>",
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown("**Type:** <span style='color:#dc2626'>Unknown</span>", unsafe_allow_html=True)
 
     st.markdown("---")
-    st.markdown("### Scanner Controls")
+    st.markdown("#### Scanner Input")
 
-    col1, col2 = st.columns(2)
-    with col1:
-        if st.button("📡  Manual Scan", use_container_width=True,
-                     disabled=next_empty_slot() is None,
-                     help="Scan the next empty slot"):
-            scan_sample()
+    # Barcode scanner field
+    scanned = st.text_input(
+        "Scan barcode (press Enter to submit)",
+        value="",
+        key="scanner_field",
+        placeholder="Point scanner here or type…",
+        disabled=st.session_state.rack_closed or bool(rack_err) or next_slot() is None,
+        label_visibility="collapsed",
+    )
+    if scanned:
+        process_scan(scanned)
+        st.rerun()
+
+    st.caption("📡 Each scan or Enter keystroke submits automatically.")
+
+    # Manual entry
+    st.markdown("**Manual Sample ID**")
+    col_m1, col_m2 = st.columns([3, 1])
+    with col_m1:
+        manual_id = st.text_input(
+            "Manual ID", label_visibility="collapsed",
+            placeholder="Type sample ID…",
+            disabled=st.session_state.rack_closed or bool(rack_err) or next_slot() is None,
+            key="manual_id_input",
+        )
+    with col_m2:
+        if st.button("Add", disabled=not manual_id or st.session_state.rack_closed or bool(rack_err)):
+            process_scan(manual_id)
             st.rerun()
-    with col2:
-        if st.button("⚠️  Force Error", use_container_width=True,
-                     disabled=next_empty_slot() is None,
-                     help="Scan next slot and force an error"):
-            scan_sample(force_error=True)
-            st.rerun()
 
-    st.markdown("")
+    st.markdown("---")
 
-    if st.button("▶️  Auto-Scan All Slots", use_container_width=True,
-                 disabled=next_empty_slot() is None,
-                 type="primary"):
-        with st.spinner("Auto-scanning all slots…"):
-            auto_scan_all()
+    # Mock test
+    if st.button(
+        "🧫  Run Mock Test",
+        use_container_width=True,
+        disabled=st.session_state.rack_closed or bool(rack_err) or next_slot() is None,
+        type="primary",
+    ):
+        with st.spinner("Running mock scan…"):
+            mock_scan_all()
         st.rerun()
 
     st.markdown("")
-    if st.button("🔄  Reset Rack", use_container_width=True):
+
+    # Close Rack
+    col_c, col_p = st.columns(2)
+    with col_c:
+        if st.button(
+            "🔒 Close Rack",
+            use_container_width=True,
+            disabled=st.session_state.rack_closed or len(st.session_state.samples) == 0,
+        ):
+            st.session_state.rack_closed = True
+            st.session_state.last_scan = {
+                "ok": True,
+                "msg": f"Rack {st.session_state.rack_id} closed — "
+                       f"{len(st.session_state.samples)} slots recorded.",
+            }
+            st.rerun()
+
+    with col_p:
+        st.markdown(
+            """<button onclick="window.print()" style="
+                width:100%;padding:0.45rem;border-radius:8px;
+                border:1px solid #e2e2e2;background:white;
+                font-size:0.82rem;font-weight:600;cursor:pointer;
+                font-family:Inter,sans-serif;
+            ">🖨️ Print</button>""",
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("")
+    if st.button("🔄 Reset", use_container_width=True):
         reset_rack()
         st.rerun()
 
     st.markdown("---")
-    st.markdown("### Legend")
-    st.markdown("""
-<div class="legend" style="flex-direction:column;gap:0.4rem;">
-  <div class="legend-pill"><span class="dot dot-emp"></span> Empty</div>
-  <div class="legend-pill"><span class="dot dot-sn"></span> SN- Format</div>
-  <div class="legend-pill"><span class="dot dot-xaus"></span> XAUS- Format</div>
-  <div class="legend-pill"><span class="dot dot-err"></span> Error</div>
-</div>
-""", unsafe_allow_html=True)
+
+    # Legend
+    st.markdown("**Rack Types**")
+    legend_html = '<div class="legend">'
+    legend_html += '<div class="legend-pill"><span class="leg-dot" style="background:#e2e2e2;border:1px solid #ccc"></span> Empty</div>'
+    for key, td in RACK_TYPES.items():
+        legend_html += f'<div class="legend-pill"><span class="leg-dot" style="background:{td["color"]}"></span> {key}</div>'
+    legend_html += '<div class="legend-pill"><span class="leg-dot" style="background:#dc2626"></span> Error</div>'
+    legend_html += "</div>"
+    st.markdown(legend_html, unsafe_allow_html=True)
 
 
 # ── Main area ─────────────────────────────────────────────────────────────────
-samples = st.session_state.samples
-scanned_count = sum(1 for s in samples.values() if s["status"] == "scanned")
-error_count   = sum(1 for s in samples.values() if s["status"] == "error")
-total_scanned = len(samples)
+samples     = st.session_state.samples
+ok_count    = sum(1 for s in samples.values() if s["status"] == "ok")
+err_count   = sum(1 for s in samples.values() if s["status"] == "error")
+total       = len(samples)
+remaining   = TOTAL_SLOTS - total
+pct_total   = int(total / TOTAL_SLOTS * 100)
 
-# Header
-rtype = rack_type(st.session_state.rack_id)
-type_class = {"SN": "rack-type-sn", "XAUS": "rack-type-xaus"}.get(rtype, "rack-type-uk")
+# Closed banner
+if st.session_state.rack_closed:
+    st.markdown(
+        f'<div class="closed-banner">🔒 Rack Closed — '
+        f'{total} slots recorded ({ok_count} OK, {err_count} errors). '
+        f'Reset to start a new rack.</div>',
+        unsafe_allow_html=True,
+    )
+
+# Rack header
+rtype  = get_rack_type(st.session_state.rack_id)
+tdef   = RACK_TYPES.get(rtype)
+color  = tdef["color"] if tdef else "#dc2626"
+label  = tdef["label"] if tdef else "Unknown"
 st.markdown(f"""
 <div class="rack-header">
-  <span style="font-size:2rem;">🧬</span>
+  <span style="font-size:1.6rem">🧬</span>
   <div>
-    <h1>Rack Visualizer</h1>
-    <span style="opacity:0.8;font-size:0.85rem;">Physical Slot Layout Map</span>
+    <h2>Rack Visualizer</h2>
+    <span style="font-size:0.8rem;color:#777">Physical Slot Layout Map</span>
   </div>
   <div style="flex:1"></div>
-  <div class="rack-id-badge {type_class}">{st.session_state.rack_id or "—"}</div>
+  <div class="rack-id-badge" style="color:{color};border-color:{color}40;background:{tdef['bg'] if tdef else '#fef2f2'}">
+    {st.session_state.rack_id or "—"}
+  </div>
+  <span style="font-size:0.78rem;color:{color};font-weight:600;background:{tdef['bg'] if tdef else '#fef2f2'};
+    padding:0.2rem 0.6rem;border-radius:999px;border:1px solid {color}40">
+    {label}
+  </span>
 </div>
 """, unsafe_allow_html=True)
+
+# Last scan feedback
+if st.session_state.last_scan:
+    ls = st.session_state.last_scan
+    cls = "scan-ok" if ls["ok"] else "scan-err"
+    ico = "✅" if ls["ok"] else "⚠️"
+    st.markdown(
+        f'<div class="{cls}">{ico} {ls["msg"]}</div>',
+        unsafe_allow_html=True,
+    )
 
 # Stat cards
 c1, c2, c3, c4 = st.columns(4)
-with c1:
-    st.markdown(f"""<div class="stat-card">
-      <div class="stat-value" style="color:#1e40af">{total_scanned}</div>
-      <div class="stat-label">Total Scanned</div>
-    </div>""", unsafe_allow_html=True)
-with c2:
-    st.markdown(f"""<div class="stat-card">
-      <div class="stat-value" style="color:#047857">{scanned_count}</div>
-      <div class="stat-label">Successful</div>
-    </div>""", unsafe_allow_html=True)
-with c3:
-    st.markdown(f"""<div class="stat-card">
-      <div class="stat-value" style="color:#b91c1c">{error_count}</div>
-      <div class="stat-label">Errors</div>
-    </div>""", unsafe_allow_html=True)
-with c4:
-    remaining = TOTAL_SLOTS - total_scanned
-    st.markdown(f"""<div class="stat-card">
-      <div class="stat-value" style="color:#6b7280">{remaining}</div>
-      <div class="stat-label">Remaining</div>
-    </div>""", unsafe_allow_html=True)
+cards = [
+    (c1, total,     "#2563eb", "Total"),
+    (c2, ok_count,  "#16a34a", "OK"),
+    (c3, err_count, "#dc2626", "Errors"),
+    (c4, remaining, "#555555", "Remaining"),
+]
+for col, val, clr, lbl in cards:
+    with col:
+        st.markdown(f"""<div class="stat-card">
+          <div class="stat-val" style="color:{clr}">{val}</div>
+          <div class="stat-lbl">{lbl}</div>
+        </div>""", unsafe_allow_html=True)
 
-st.markdown("<div style='height:1rem'></div>", unsafe_allow_html=True)
+st.markdown("<div style='height:0.6rem'></div>", unsafe_allow_html=True)
 
-# Progress bars
-pct_ok  = int(scanned_count / TOTAL_SLOTS * 100)
-pct_err = int(error_count   / TOTAL_SLOTS * 100)
-pct_tot = int(total_scanned / TOTAL_SLOTS * 100)
-
+# Progress
+pct_ok  = int(ok_count  / TOTAL_SLOTS * 100)
+pct_err = int(err_count / TOTAL_SLOTS * 100)
 st.markdown(f"""
-<div style="background:white;border-radius:12px;padding:1rem 1.25rem;box-shadow:0 1px 6px rgba(0,0,0,0.06);margin-bottom:1rem;">
-  <div style="display:flex;justify-content:space-between;font-size:0.82rem;font-weight:600;margin-bottom:0.4rem;">
-    <span style="color:#475569">Overall Progress</span>
-    <span style="color:#1e40af">{total_scanned} / {TOTAL_SLOTS} &nbsp;({pct_tot}%)</span>
+<div style="background:white;border:1px solid #e2e2e2;border-radius:10px;padding:0.9rem 1.1rem;margin-bottom:0.85rem">
+  <div style="display:flex;justify-content:space-between;font-size:0.78rem;font-weight:600;margin-bottom:0.35rem">
+    <span style="color:#555">Overall Progress</span>
+    <span style="color:#2563eb">{total} / {TOTAL_SLOTS} ({pct_total}%)</span>
   </div>
-  <div class="prog-bar-bg">
-    <div class="prog-bar-fill" style="width:{pct_tot}%;background:linear-gradient(90deg,#3b82f6,#06b6d4)"></div>
-  </div>
-  <div style="display:flex;gap:2rem;margin-top:0.75rem;">
+  <div class="prog-bg"><div class="prog-fill" style="width:{pct_total}%;background:#2563eb"></div></div>
+  <div style="display:flex;gap:2rem;margin-top:0.6rem">
     <div>
-      <div style="display:flex;justify-content:space-between;font-size:0.76rem;font-weight:600;margin-bottom:0.25rem;">
-        <span style="color:#6b7280">Successful</span><span style="color:#047857">{pct_ok}%</span>
+      <div style="display:flex;justify-content:space-between;font-size:0.7rem;font-weight:600;margin-bottom:0.2rem">
+        <span style="color:#555">OK</span><span style="color:#16a34a">{pct_ok}%</span>
       </div>
-      <div class="prog-bar-bg" style="width:180px;">
-        <div class="prog-bar-fill" style="width:{pct_ok}%;background:#10b981"></div>
-      </div>
+      <div class="prog-bg" style="width:160px"><div class="prog-fill" style="width:{pct_ok}%;background:#16a34a"></div></div>
     </div>
     <div>
-      <div style="display:flex;justify-content:space-between;font-size:0.76rem;font-weight:600;margin-bottom:0.25rem;">
-        <span style="color:#6b7280">Errors</span><span style="color:#b91c1c">{pct_err}%</span>
+      <div style="display:flex;justify-content:space-between;font-size:0.7rem;font-weight:600;margin-bottom:0.2rem">
+        <span style="color:#555">Errors</span><span style="color:#dc2626">{pct_err}%</span>
       </div>
-      <div class="prog-bar-bg" style="width:180px;">
-        <div class="prog-bar-fill" style="width:{pct_err}%;background:#ef4444"></div>
-      </div>
+      <div class="prog-bg" style="width:160px"><div class="prog-fill" style="width:{pct_err}%;background:#dc2626"></div></div>
     </div>
   </div>
 </div>
 """, unsafe_allow_html=True)
 
-# ── Slot grid ─────────────────────────────────────────────────────────────────
+# Slot grid
 st.markdown(f"""
 <div class="grid-card">
-  <div style="font-weight:700;font-size:1rem;color:#1e293b;margin-bottom:1rem;">
-    Physical Layout Map — {TOTAL_SLOTS} Slots ({COLS} columns × {TOTAL_SLOTS // COLS} rows)
+  <div style="font-weight:700;font-size:0.9rem;color:#111;margin-bottom:0.85rem">
+    Physical Layout — {TOTAL_SLOTS} Slots ({COLS} × {TOTAL_SLOTS // COLS})
   </div>
-  <div style="display:grid;grid-template-columns:repeat({COLS},1fr);gap:6px;">
+  <div style="display:grid;grid-template-columns:repeat({COLS},1fr);gap:5px">
     {''.join(slot_html(i) for i in range(1, TOTAL_SLOTS + 1))}
   </div>
+  <p style="font-size:0.68rem;color:#aaa;text-align:center;margin-top:0.75rem">
+    💡 Hover over a slot to see sample details and error messages
+  </p>
 </div>
 """, unsafe_allow_html=True)
 
-# ── Error log ─────────────────────────────────────────────────────────────────
+# Error log
 if st.session_state.error_log:
-    st.markdown("<div style='height:1rem'></div>", unsafe_allow_html=True)
-    with st.expander(f"⚠️ Error Log ({len(st.session_state.error_log)} entries)", expanded=True):
-        for entry in st.session_state.error_log[:20]:
+    st.markdown("<div style='height:0.75rem'></div>", unsafe_allow_html=True)
+    with st.expander(f"⚠️ Scan Error Log ({len(st.session_state.error_log)} entries)", expanded=True):
+        for entry in st.session_state.error_log[:30]:
             st.markdown(f"""
 <div class="error-log-item">
-  <span class="error-time">{entry['time']}</span><br>
-  <span class="error-msg">❌ {entry['msg']}</span>
+  <span class="error-time">{entry['time']}</span>
+  <span class="error-slot">Slot {entry['slot']}</span>
+  <div class="error-id">{entry['id']}</div>
+  <div class="error-msg">⚠ {entry['msg']}</div>
 </div>""", unsafe_allow_html=True)
 
-# ── Sample detail table ───────────────────────────────────────────────────────
+# Sample detail table
 if samples:
-    st.markdown("<div style='height:1rem'></div>", unsafe_allow_html=True)
+    st.markdown("<div style='height:0.5rem'></div>", unsafe_allow_html=True)
     with st.expander("📋 Scanned Sample Details", expanded=False):
         rows = []
         for slot_num in sorted(samples.keys()):
             s = samples[slot_num]
+            td = RACK_TYPES.get(s["type"], {})
             rows.append({
                 "Slot": slot_num,
                 "Sample ID": s["id"],
-                "Type": s["type"],
-                "Status": "✅ OK" if s["status"] == "scanned" else "❌ Error",
+                "Type": f"{s['type']} — {td.get('label', '')}",
+                "Status": "✅ OK" if s["status"] == "ok" else "❌ Error",
+                "Error Message": s.get("error_msg") or "—",
+                "Time": s["time"],
             })
         st.dataframe(rows, use_container_width=True, hide_index=True)
